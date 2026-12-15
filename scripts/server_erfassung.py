@@ -127,6 +127,12 @@ def endpoint() -> str:
     auth = re.sub(r"@[^@]*$", "", auth) if "@" in auth else auth
     if not auth or ":" not in auth:
         raise SystemExit("Secret BRIGHTDATA_AUTH fehlt oder hat nicht die Form Benutzername:Passwort.")
+    user, _, pw = auth.partition(":")
+    # Prüfhilfe ohne das Passwort zu zeigen (Länge, Sterne, Leerzeichen)
+    log(f"Zugang: Zone „{user.split('-zone-')[-1]}“, Passwort {len(pw)} Zeichen"
+        + (", enthält * (nur Platzhalter kopiert?)" if "*" in pw else "")
+        + (", enthält Leerzeichen" if re.search(r"\s", pw) else "")
+        + ("" if user.startswith("brd-customer-") else ", Benutzer beginnt nicht mit brd-customer-"))
     return f"wss://{auth}@brd.superproxy.io:9222"
 
 
