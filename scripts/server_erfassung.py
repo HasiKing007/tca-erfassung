@@ -116,8 +116,34 @@ def categories(suite: str, token: str, shop: str) -> list[dict]:
     cats = [c for c in j.get("kategorien", []) if c.get("aktiv", 1)]
     if not cats:
         raise SystemExit(f"Für {shop} ist in der Suite keine Kategorie hinterlegt (Seite „Kategorien“).")
-    n = max(1, int(env("TCA_ANZAHL", "1") or 1))
-    return cats[:n]
+    anzahl = env("TCA_ANZAHL", "1").lower()
+    if anzahl in {"alle", "all", "0", "*"}:
+        return cats
+    return cats[:max(1, int(anzahl or 1))]
+
+
+def plan(suite: str, token: str) -> int:
+    """TCA_PLAN=ja: welche Shops haben aktive Kategorien? → GitHub-Ausgabe shops=[…] für die parallelen Läufe."""
+    status, j = suite_post(suite, "/api/kategorien", {"token": token})
+    if status != 200:
+        raise SystemExit(f"Kategorie-Liste nicht abrufbar ({status}): {j.get('error', j)}"
+                         + (" → Secret TCA_TOKEN prüfen." if status == 403 else ""))
+    count: dict[str, int] = {}
+    for c in j.get("kategorien", []):
+        if c.get("aktiv", 1) and SHOP_HOST.match(str(c.get("shop") or "")):
+            count[c["shop"]] = count.get(c["shop"], 0) + 1
+    shops = sorted(count)
+    if not shops:
+        raise SystemExit("In der Suite ist keine aktive Kategorie hinterlegt (Seite „Kategorien“).")
+    for sh in shops:
+        log(f"{sh}: {count[sh]} Kategorien")
+    log(f"zusammen {sum(count.values())} Kategorien in {len(shops)} Shops")
+    out = os.environ.get("GITHUB_OUTPUT")
+    if out:
+        with open(out, "a", encoding="utf-8") as f:
+            f.write("shops=" + json.dumps(shops) + "\n")
+    summary(f"## Plan\n\n" + "\n".join(f"- {sh}: {count[sh]} Kategorien" for sh in shops))
+    return 0
 
 
 def endpoint() -> str:
@@ -128,6 +154,9 @@ def endpoint() -> str:
     if not auth or ":" not in auth:
         raise SystemExit("Secret BRIGHTDATA_AUTH fehlt oder hat nicht die Form Benutzername:Passwort.")
     user, _, pw = auth.partition(":")
+    if getattr(endpoint, "geprueft", False):
+        return f"wss://{auth}@brd.superproxy.io:9222"
+    endpoint.geprueft = True
     # Prüfhilfe ohne das Passwort zu zeigen (Länge, Sterne, Leerzeichen)
     log(f"Zugang: Zone „{user.split('-zone-')[-1]}“, Passwort {len(pw)} Zeichen"
         + (", enthält * (nur Platzhalter kopiert?)" if "*" in pw else "")
@@ -228,6 +257,8 @@ def main() -> int:
         raise SystemExit(f"Unbekannter Shop: {shop}")
     if not token:
         raise SystemExit("Secret TCA_TOKEN fehlt (persönlicher Schlüssel aus der Suite).")
+    if ja("TCA_PLAN"):
+        return plan(suite, token)
     kern = kern_source(suite)
     version = kern_version(suite, token)
 
@@ -242,20 +273,42 @@ def main() -> int:
 
     fehler = 0
     with sync_playwright() as p:
-        if ja("TCA_LOKAL"):
-            exe = env("TCA_CHROMIUM") or None
-            args = [a for a in env("TCA_CHROMIUM_ARGS").split("|") if a]
-            browser = p.chromium.launch(executable_path=exe, args=args)
-        else:
-            log("verbinde mit Bright Data …")
-            browser = p.chromium.connect_over_cdp(endpoint(), timeout=120_000)
-        try:
+        def open_browser():
+            if ja("TCA_LOKAL"):
+                exe = env("TCA_CHROMIUM") or None
+                args = [a for a in env("TCA_CHROMIUM_ARGS").split("|") if a]
+                return p.chromium.launch(executable_path=exe, args=args)
+            return p.chromium.connect_over_cdp(endpoint(), timeout=120_000)
+
+        def capture_retry(cat):
+            """Jede Kategorie in einer frischen Browser-Sitzung; bei einem Fehler einmal neu versuchen."""
+            for versuch in (1, 2):
+                browser = None
+                try:
+                    browser = open_browser()
+                    return capture_one(browser, cat, loads, ja("TCA_BILDER"), kern)
+                except Exception as e:  # noqa: BLE001
+                    if versuch == 2:
+                        raise
+                    log(f"  Versuch 1 fehlgeschlagen ({str(e).splitlines()[0][:120] if str(e) else type(e).__name__}), neuer Versuch …")
+                    time.sleep(5)
+                finally:
+                    if browser is not None:
+                        try:
+                            browser.close()
+                        except Exception:  # noqa: BLE001
+                            pass
+
+        if not ja("TCA_LOKAL"):
+            endpoint()          # prüft die Zugangsdaten und zeigt die Prüfhilfe einmal
+            log("Browser von Bright Data, je Kategorie eine eigene Sitzung")
+        if True:
             for nr, cat in enumerate(cats, 1):
                 name = cat.get("name") or cat["url"]
                 log(f"Kategorie {nr}/{len(cats)}")
                 log(f"  {name}", intern=True)
                 try:
-                    payload, info = capture_one(browser, cat, loads, ja("TCA_BILDER"), kern)
+                    payload, info = capture_retry(cat)
                 except Exception as e:  # noqa: BLE001 – nächste Kategorie trotzdem versuchen
                     fehler += 1
                     msg = str(e).splitlines()[0][:300] if str(e) else type(e).__name__
@@ -297,8 +350,8 @@ def main() -> int:
                         f"{k.get('summe_mp') if k.get('summe_mp') is not None else '– (' + str(st.get('error') or '?') + ')'} | "
                         f"{info.get('sekunden')} s | {mb} MB |", intern=True)
                 summary_pub(f"- Kategorie {nr}: ✅ gespeichert ({info.get('sekunden')} s, ~{mb} MB)")
-        finally:
-            browser.close()
+    if fehler:
+        log(f"{fehler} von {len(cats)} Kategorien fehlgeschlagen")
     return 1 if fehler else 0
 
 

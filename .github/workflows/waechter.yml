@@ -1,0 +1,48 @@
+# Wächter: prüft 40 Minuten nach dem geplanten Start, ob die Erfassung läuft oder gelaufen ist.
+#  - kein Lauf seit 04:00 UTC  → startet ihn selbst nach und meldet einen Fehler (GitHub schickt eine Mail)
+#  - letzter Lauf fehlgeschlagen → meldet einen Fehler (Mail)
+#  - Lauf aktiv oder erfolgreich → alles gut
+name: Wächter
+
+on:
+  workflow_dispatch:
+  schedule:
+    # 05:17 UTC = 06:17 Wien, an denselben Tagen wie die Erfassung
+    - cron: "17 5 16 12 *"
+    - cron: "17 5 * * 1"
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  pruefen:
+    if: github.event_name == 'workflow_dispatch' || vars.TCA_ZEITPLAN != 'nein'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Erfassung von heute prüfen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          seit="$(date -u +%Y-%m-%d)T04:00:00Z"
+          runs=$(gh api "repos/$REPO/actions/workflows/erfassung.yml/runs?per_page=20" \
+                 --jq "[.workflow_runs[] | select(.created_at >= \"$seit\")]")
+          anzahl=$(echo "$runs" | jq 'length')
+          if [ "$anzahl" = "0" ]; then
+            echo "::error::Die Erfassung ist heute nicht gestartet. Der Wächter startet sie jetzt nach."
+            gh api -X POST "repos/$REPO/actions/workflows/erfassung.yml/dispatches" -f ref=main
+            echo "## ⚠️ Erfassung war nicht gestartet – vom Wächter um $(date -u +%H:%M) UTC nachgestartet" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          status=$(echo "$runs" | jq -r '.[0].status')
+          ergebnis=$(echo "$runs" | jq -r '.[0].conclusion')
+          link=$(echo "$runs" | jq -r '.[0].html_url')
+          echo "Letzter Lauf: $status / $ergebnis – $link"
+          if [ "$status" = "completed" ] && [ "$ergebnis" != "success" ]; then
+            echo "::error::Die Erfassung von heute ist fehlgeschlagen ($ergebnis): $link"
+            echo "## ❌ Erfassung fehlgeschlagen: [$ergebnis]($link)" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          echo "## ✅ Erfassung läuft bzw. ist gelaufen: [$status]($link)" >> "$GITHUB_STEP_SUMMARY"

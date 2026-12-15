@@ -1,17 +1,25 @@
-# TCA · Erfassung ohne offenen Browser – Startskript für das öffentliche Repo tca-erfassung.
-# Öffentlich, weil GitHub Actions dort gratis ist. Hier liegen keine Daten: Kategorien kommen aus der Suite,
-# Ergebnisse gehen in die Suite, Zugangsdaten stehen in den Secrets. Das Protokoll zeigt keine Namen/Zahlen.
+# TCA · Erfassung ohne offenen Browser – öffentliches Startskript-Repo (Actions ist hier gratis).
+# Hier liegen keine Daten: Kategorien kommen aus der Suite, Ergebnisse gehen in die Suite, Zugangsdaten stehen
+# in den Secrets. Das Protokoll zeigt keine Kategorienamen und keine Zahlen.
+# Ablauf: 1. „Plan“ fragt die Suite, welche Shops Kategorien haben  2. je Shop ein Lauf, alle gleichzeitig.
 name: Erfassung
 
 on:
   workflow_dispatch:
     inputs:
       anzahl:
-        description: "Wie viele Kategorien der Liste (leer = Variable TCA_ANZAHL, sonst 1)"
+        description: "Kategorien je Shop (alle = ganze Liste, Zahl = die ersten n)"
+        default: "alle"
+      shop:
+        description: "Nur dieser Shop, z. B. www.xxxlutz.at (leer = alle Shops mit Kategorien)"
         default: ""
   schedule:
-    # Mo–Fr 06:15 UTC = 07:15 Wien (Winterzeit). Ausschalten: Variable TCA_ZEITPLAN = nein
-    - cron: "15 6 * * 1-5"
+    # Zeiten in UTC (Wien = UTC+1 im Winter, +2 im Sommer). Ab 05:37 Wien, damit die Daten vor 07:00 da sind.
+    # Nicht zur vollen Stunde: da startet GitHub geplante Läufe oft verspätet.
+    # Erster voller Lauf: Mi 16.12.; danach jeden Montag (Gratis-Volumen Bright Data ≈ 3 volle Läufe/Monat).
+    # Wächter: .github/workflows/waechter.yml. Ganz ausschalten: Variable TCA_ZEITPLAN = nein.
+    - cron: "37 4 16 12 *"
+    - cron: "37 4 * * 1"
 
 permissions:
   contents: read
@@ -20,11 +28,44 @@ concurrency:
   group: erfassung
   cancel-in-progress: false
 
+env:
+  TCA_SUITE: ${{ vars.TCA_SUITE }}
+  TCA_OEFFENTLICH: "ja"
+
 jobs:
-  erfassen:
+  plan:
     if: github.event_name == 'workflow_dispatch' || vars.TCA_ZEITPLAN != 'nein'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 5
+    outputs:
+      shops: ${{ steps.plan.outputs.shops }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - id: plan
+        env:
+          TCA_TOKEN: ${{ secrets.TCA_TOKEN }}
+          TCA_PLAN: "ja"
+          NUR_SHOP: ${{ inputs.shop }}
+        run: |
+          if [ -n "$NUR_SHOP" ]; then
+            echo "shops=[\"$NUR_SHOP\"]" >> "$GITHUB_OUTPUT"
+          else
+            python scripts/server_erfassung.py
+          fi
+
+  erfassen:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        shop: ${{ fromJSON(needs.plan.outputs.shops) }}
+    name: ${{ matrix.shop }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -35,8 +76,6 @@ jobs:
         env:
           BRIGHTDATA_AUTH: ${{ secrets.BRIGHTDATA_AUTH }}
           TCA_TOKEN: ${{ secrets.TCA_TOKEN }}
-          TCA_SUITE: ${{ vars.TCA_SUITE }}
-          TCA_SHOP: ${{ vars.TCA_SHOP || 'www.xxxlutz.at' }}
-          TCA_ANZAHL: ${{ inputs.anzahl || vars.TCA_ANZAHL || '1' }}
-          TCA_OEFFENTLICH: "ja"
+          TCA_SHOP: ${{ matrix.shop }}
+          TCA_ANZAHL: ${{ inputs.anzahl || vars.TCA_ANZAHL || 'alle' }}
         run: python scripts/server_erfassung.py
