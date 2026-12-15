@@ -1,0 +1,42 @@
+# TCA · Erfassung ohne offenen Browser – Startskript für das öffentliche Repo tca-erfassung.
+# Öffentlich, weil GitHub Actions dort gratis ist. Hier liegen keine Daten: Kategorien kommen aus der Suite,
+# Ergebnisse gehen in die Suite, Zugangsdaten stehen in den Secrets. Das Protokoll zeigt keine Namen/Zahlen.
+name: Erfassung
+
+on:
+  workflow_dispatch:
+    inputs:
+      anzahl:
+        description: "Wie viele Kategorien der Liste (leer = Variable TCA_ANZAHL, sonst 1)"
+        default: ""
+  schedule:
+    # Mo–Fr 06:15 UTC = 07:15 Wien (Winterzeit). Ausschalten: Variable TCA_ZEITPLAN = nein
+    - cron: "15 6 * * 1-5"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: erfassung
+  cancel-in-progress: false
+
+jobs:
+  erfassen:
+    if: github.event_name == 'workflow_dispatch' || vars.TCA_ZEITPLAN != 'nein'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install --quiet "playwright>=1.45"
+      - name: Erfassen und an die Suite senden
+        env:
+          BRIGHTDATA_AUTH: ${{ secrets.BRIGHTDATA_AUTH }}
+          TCA_TOKEN: ${{ secrets.TCA_TOKEN }}
+          TCA_SUITE: ${{ vars.TCA_SUITE }}
+          TCA_SHOP: ${{ vars.TCA_SHOP || 'www.xxxlutz.at' }}
+          TCA_ANZAHL: ${{ inputs.anzahl || vars.TCA_ANZAHL || '1' }}
+          TCA_OEFFENTLICH: "ja"
+        run: python scripts/server_erfassung.py
