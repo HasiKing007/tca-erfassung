@@ -122,6 +122,9 @@ def categories(suite: str, token: str, shop: str) -> list[dict]:
 
 def endpoint() -> str:
     auth = env("BRIGHTDATA_AUTH")
+    # erlaubt auch die ganze Adresse aus Bright Data (wss://…@brd.superproxy.io:9222)
+    auth = re.sub(r"^(wss?|https?)://", "", auth)
+    auth = re.sub(r"@[^@]*$", "", auth) if "@" in auth else auth
     if not auth or ":" not in auth:
         raise SystemExit("Secret BRIGHTDATA_AUTH fehlt oder hat nicht die Form Benutzername:Passwort.")
     return f"wss://{auth}@brd.superproxy.io:9222"
