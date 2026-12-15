@@ -11,7 +11,7 @@ on:
         description: "Kategorien je Shop (alle = ganze Liste, Zahl = die ersten n)"
         default: "alle"
       shop:
-        description: "Nur dieser Shop, z. B. www.xxxlutz.at (leer = alle Shops mit Kategorien)"
+        description: "Nur diese Shops, z. B. www.xxxlutz.de,www.xxxlutz.ch (leer = alle)"
         default: ""
   schedule:
     # Zeiten in UTC (Wien = UTC+1 im Winter, +2 im Sommer). Ab 05:37 Wien, damit die Daten vor 07:00 da sind.
@@ -49,6 +49,8 @@ jobs:
           TCA_TOKEN: ${{ secrets.TCA_TOKEN }}
           TCA_PLAN: "ja"
           TCA_NUR_SHOP: ${{ inputs.shop }}
+          # Shops ohne eigene Liste in der Suite, die die AT-Liste übernehmen (Jacob, 16.12.: LU 17 und LU 15)
+          TCA_KOPIE: ${{ vars.TCA_KOPIE || 'www.xxxlutz.de,www.xxxlutz.ch' }}
           TCA_ANZAHL: ${{ inputs.anzahl || vars.TCA_ANZAHL || 'alle' }}
         run: python scripts/server_erfassung.py
 
@@ -74,5 +76,6 @@ jobs:
           TCA_TOKEN: ${{ secrets.TCA_TOKEN }}
           TCA_SHOP: ${{ matrix.shop }}
           TCA_TEIL: ${{ matrix.teil }}
+          TCA_VORLAGE: ${{ matrix.vorlage }}
           TCA_ANZAHL: ${{ inputs.anzahl || vars.TCA_ANZAHL || 'alle' }}
         run: python scripts/server_erfassung.py

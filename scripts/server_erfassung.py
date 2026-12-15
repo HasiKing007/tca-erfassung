@@ -109,11 +109,16 @@ def categories(suite: str, token: str, shop: str) -> list[dict]:
     url = env("TCA_KATEGORIE_URL")
     if url:
         return [{"id": None, "name": "", "url": url}]
-    status, j = suite_post(suite, "/api/kategorien", {"token": token, "shop": shop})
+    # TCA_VORLAGE = anderer Shop: dessen Liste mit der Adresse dieses Shops nehmen (z. B. AT-Liste für DE/CH)
+    vorlage = env("TCA_VORLAGE").lower()
+    status, j = suite_post(suite, "/api/kategorien", {"token": token, "shop": vorlage or shop})
     if status != 200:
         raise SystemExit(f"Kategorie-Liste nicht abrufbar ({status}): {j.get('error', j)}"
                          + (" → Secret TCA_TOKEN prüfen." if status == 403 else ""))
     cats = [c for c in j.get("kategorien", []) if c.get("aktiv", 1)]
+    if vorlage and vorlage != shop:
+        cats = [{**c, "id": None, "url": re.sub(r"^https?://[^/]+", f"https://{shop}", c["url"])} for c in cats]
+        log(f"Kategorien aus der Liste von {vorlage}, Adressen auf {shop} umgestellt")
     if not cats:
         raise SystemExit(f"Für {shop} ist in der Suite keine Kategorie hinterlegt (Seite „Kategorien“).")
     anzahl = env("TCA_ANZAHL", "1").lower()
@@ -138,8 +143,16 @@ def plan(suite: str, token: str) -> int:
         if c.get("aktiv", 1) and SHOP_HOST.match(str(c.get("shop") or "")):
             count[c["shop"]] = count.get(c["shop"], 0) + 1
     nur = env("TCA_NUR_SHOP").lower()
+    # Shops ohne eigene Liste, die die Liste eines anderen Shops übernehmen (TCA_KOPIE = "www.xxxlutz.de,www.xxxlutz.ch")
+    vorlage = env("TCA_VORLAGE", "www.xxxlutz.at").lower()
+    vorlage_von: dict[str, str] = {}
+    for ziel in [z.strip().lower() for z in env("TCA_KOPIE").split(",") if z.strip()]:
+        if SHOP_HOST.match(ziel) and ziel not in count and vorlage in count and (not nur or ziel in nur.split(",")):
+            count[ziel] = count[vorlage]
+            vorlage_von[ziel] = vorlage
+            log(f"{ziel}: Liste von {vorlage}")
     if nur:
-        count = {k: v for k, v in count.items() if k == nur}
+        count = {k: v for k, v in count.items() if k in {x.strip() for x in nur.split(",")}}
     anzahl = env("TCA_ANZAHL", "alle").lower()
     if anzahl not in {"alle", "all", "0", "*"}:
         count = {k: min(v, max(1, int(anzahl or 1))) for k, v in count.items()}
@@ -153,7 +166,7 @@ def plan(suite: str, token: str) -> int:
     if out:
         with open(out, "a", encoding="utf-8") as f:
             # je Shop so viele Teile, dass ein Teil höchstens ~8 Kategorien hat (≈ 6 Minuten)
-            jobs = [{"shop": sh, "teil": f"{i}/{-(-count[sh] // 8)}"} for sh in shops
+            jobs = [{"shop": sh, "teil": f"{i}/{-(-count[sh] // 8)}", "vorlage": vorlage_von.get(sh, "")} for sh in shops
                     for i in range(1, -(-count[sh] // 8) + 1)]
             f.write("jobs=" + json.dumps(jobs) + "\n")
     summary(f"## Plan\n\n" + "\n".join(f"- {sh}: {count[sh]} Kategorien" for sh in shops))
