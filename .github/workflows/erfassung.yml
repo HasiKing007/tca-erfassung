@@ -38,7 +38,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      shops: ${{ steps.plan.outputs.shops }}
+      jobs: ${{ steps.plan.outputs.jobs }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -48,13 +48,9 @@ jobs:
         env:
           TCA_TOKEN: ${{ secrets.TCA_TOKEN }}
           TCA_PLAN: "ja"
-          NUR_SHOP: ${{ inputs.shop }}
-        run: |
-          if [ -n "$NUR_SHOP" ]; then
-            echo "shops=[\"$NUR_SHOP\"]" >> "$GITHUB_OUTPUT"
-          else
-            python scripts/server_erfassung.py
-          fi
+          TCA_NUR_SHOP: ${{ inputs.shop }}
+          TCA_ANZAHL: ${{ inputs.anzahl || vars.TCA_ANZAHL || 'alle' }}
+        run: python scripts/server_erfassung.py
 
   erfassen:
     needs: plan
@@ -62,10 +58,10 @@ jobs:
     timeout-minutes: 60
     strategy:
       fail-fast: false
-      max-parallel: 6
+      max-parallel: 10
       matrix:
-        shop: ${{ fromJSON(needs.plan.outputs.shops) }}
-    name: ${{ matrix.shop }}
+        include: ${{ fromJSON(needs.plan.outputs.jobs) }}
+    name: ${{ matrix.shop }} ${{ matrix.teil }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -77,5 +73,6 @@ jobs:
           BRIGHTDATA_AUTH: ${{ secrets.BRIGHTDATA_AUTH }}
           TCA_TOKEN: ${{ secrets.TCA_TOKEN }}
           TCA_SHOP: ${{ matrix.shop }}
+          TCA_TEIL: ${{ matrix.teil }}
           TCA_ANZAHL: ${{ inputs.anzahl || vars.TCA_ANZAHL || 'alle' }}
         run: python scripts/server_erfassung.py

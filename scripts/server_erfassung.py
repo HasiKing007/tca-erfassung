@@ -117,9 +117,14 @@ def categories(suite: str, token: str, shop: str) -> list[dict]:
     if not cats:
         raise SystemExit(f"Für {shop} ist in der Suite keine Kategorie hinterlegt (Seite „Kategorien“).")
     anzahl = env("TCA_ANZAHL", "1").lower()
-    if anzahl in {"alle", "all", "0", "*"}:
-        return cats
-    return cats[:max(1, int(anzahl or 1))]
+    if anzahl not in {"alle", "all", "0", "*"}:
+        cats = cats[:max(1, int(anzahl or 1))]
+    # TCA_TEIL = "2/4": nur jede 4. Kategorie ab der 2. (damit mehrere Läufe einen Shop gleichzeitig erfassen)
+    m = re.fullmatch(r"(\d+)/(\d+)", env("TCA_TEIL"))
+    if m and int(m.group(2)) > 1:
+        i, n = int(m.group(1)), int(m.group(2))
+        cats = cats[i - 1::n]
+    return cats
 
 
 def plan(suite: str, token: str) -> int:
@@ -132,6 +137,12 @@ def plan(suite: str, token: str) -> int:
     for c in j.get("kategorien", []):
         if c.get("aktiv", 1) and SHOP_HOST.match(str(c.get("shop") or "")):
             count[c["shop"]] = count.get(c["shop"], 0) + 1
+    nur = env("TCA_NUR_SHOP").lower()
+    if nur:
+        count = {k: v for k, v in count.items() if k == nur}
+    anzahl = env("TCA_ANZAHL", "alle").lower()
+    if anzahl not in {"alle", "all", "0", "*"}:
+        count = {k: min(v, max(1, int(anzahl or 1))) for k, v in count.items()}
     shops = sorted(count)
     if not shops:
         raise SystemExit("In der Suite ist keine aktive Kategorie hinterlegt (Seite „Kategorien“).")
@@ -141,7 +152,10 @@ def plan(suite: str, token: str) -> int:
     out = os.environ.get("GITHUB_OUTPUT")
     if out:
         with open(out, "a", encoding="utf-8") as f:
-            f.write("shops=" + json.dumps(shops) + "\n")
+            # je Shop so viele Teile, dass ein Teil höchstens ~8 Kategorien hat (≈ 6 Minuten)
+            jobs = [{"shop": sh, "teil": f"{i}/{-(-count[sh] // 8)}"} for sh in shops
+                    for i in range(1, -(-count[sh] // 8) + 1)]
+            f.write("jobs=" + json.dumps(jobs) + "\n")
     summary(f"## Plan\n\n" + "\n".join(f"- {sh}: {count[sh]} Kategorien" for sh in shops))
     return 0
 
