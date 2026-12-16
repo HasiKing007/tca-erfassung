@@ -86,8 +86,9 @@ jobs:
           TCA_TOKEN: ${{ secrets.TCA_TOKEN }}
           TCA_PLAN: "ja"
           TCA_NUR_SHOP: ${{ inputs.shop }}
-          # Shops ohne eigene Liste in der Suite, die die AT-Liste übernehmen (Jacob, 16.12.: LU 17 und LU 15)
-          TCA_KOPIE: ${{ vars.TCA_KOPIE || 'www.xxxlutz.de,www.xxxlutz.ch' }}
+          # Shops ohne eigene Liste, die die AT-Liste übernehmen. Seit der Excelliste „MP Artikel“ (16.12.) hat jeder
+          # ausgewertete Mandant eine eigene Liste mit eigenen Adressen → standardmäßig keine Kopie mehr.
+          TCA_KOPIE: ${{ vars.TCA_KOPIE || '' }}
           TCA_ANZAHL: ${{ inputs.anzahl || vars.TCA_ANZAHL || 'alle' }}
         run: python scripts/server_erfassung.py
 
