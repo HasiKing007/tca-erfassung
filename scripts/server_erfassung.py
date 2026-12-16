@@ -259,6 +259,25 @@ def capture_one(browser, cat: dict, loads: int, bilder: bool, kern: str) -> tupl
             if env("TCA_VORLAGE") and (info["status"] == 404 or "nicht gefunden" in title.lower()):
                 raise GibtEsNicht("Kategorie gibt es in diesem Shop nicht (Liste von einem anderen Shop übernommen)") from e
             raise RuntimeError(f"Keine Produktkacheln nach 90 s (HTTP {info['status']}, Seitentitel „{title[:60]}“)") from e
+        # Ist die Seite im Zwischenspeicher des Shops abgelaufen, kommt beim ersten Aufruf nur ein Grundgerüst
+        # (~4 KB) ohne Seitendaten; die Kacheln baut der Browser dann selbst auf, aber Artikel gesamt und
+        # „davon MP“ fehlen. Ein Abruf per fetch bekommt weiter das Grundgerüst, ein echtes Neuladen nach ein
+        # paar Sekunden die volle Seite (geprüft auf xxxlutz.de, 16.12.). Darum hier bis zu 3× neu laden.
+        for versuch in range(1, 4):
+            if page.evaluate("() => !!window.__APOLLO_STATE__"):
+                break
+            log(f"  Seitendaten fehlen (Grundgerüst), lade neu ({versuch}/3) …")
+            page.wait_for_timeout(3000 * versuch)
+            try:
+                page.reload(timeout=120_000, wait_until="domcontentloaded")
+                page.wait_for_selector('[class*="productTileGrid"] a[href*="/p/"], [data-testid="productTile"] a[href*="/p/"]',
+                                       timeout=90_000)
+            except Exception as e:  # noqa: BLE001 – dann eben ohne Seitendaten weiter
+                log(f"  Neuladen fehlgeschlagen: {str(e)[:80]}")
+                break
+        else:
+            if not page.evaluate("() => !!window.__APOLLO_STATE__"):
+                log("  Seitendaten fehlen weiterhin – „davon MP“ bleibt für diese Kategorie leer")
         page.wait_for_timeout(1500)
         for versuch in (1, 2):
             try:
