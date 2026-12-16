@@ -205,6 +205,10 @@ def kern_source(suite: str) -> str:
     return src
 
 
+class GibtEsNicht(Exception):
+    """Übernommene Kategorie fehlt im Shop (z. B. AT-Kategorie in CH) – kein Fehler, nur übersprungen."""
+
+
 def capture_one(browser, cat: dict, loads: int, bilder: bool, kern: str) -> tuple[dict, dict]:
     """Eine Kategorie erfassen. Rückgabe: (payload, info) – info mit Dauer und Datenmenge."""
     page = browser.new_page()
@@ -252,6 +256,8 @@ def capture_one(browser, cat: dict, loads: int, bilder: bool, kern: str) -> tupl
                 title = page.title()
             except Exception:  # noqa: BLE001
                 pass
+            if env("TCA_VORLAGE") and (info["status"] == 404 or "nicht gefunden" in title.lower()):
+                raise GibtEsNicht("Kategorie gibt es in diesem Shop nicht (Liste von einem anderen Shop übernommen)") from e
             raise RuntimeError(f"Keine Produktkacheln nach 90 s (HTTP {info['status']}, Seitentitel „{title[:60]}“)") from e
         page.wait_for_timeout(1500)
         for versuch in (1, 2):
@@ -315,7 +321,7 @@ def main() -> int:
                     browser = open_browser()
                     return capture_one(browser, cat, loads, ja("TCA_BILDER"), kern)
                 except Exception as e:  # noqa: BLE001
-                    if versuch == 2:
+                    if versuch == 2 or isinstance(e, GibtEsNicht):
                         raise
                     log(f"  Versuch 1 fehlgeschlagen ({str(e).splitlines()[0][:120] if str(e) else type(e).__name__}), neuer Versuch …")
                     time.sleep(5)
@@ -336,6 +342,11 @@ def main() -> int:
                 log(f"  {name}", intern=True)
                 try:
                     payload, info = capture_retry(cat)
+                except GibtEsNicht as e:
+                    log(f"  übersprungen: {e}")
+                    summary(f"| {name} | ⏭️ {e} | | | | | |", intern=True)
+                    summary_pub(f"- Kategorie {nr}: ⏭️ übersprungen (gibt es in diesem Shop nicht)")
+                    continue
                 except Exception as e:  # noqa: BLE001 – nächste Kategorie trotzdem versuchen
                     fehler += 1
                     msg = str(e).splitlines()[0][:300] if str(e) else type(e).__name__

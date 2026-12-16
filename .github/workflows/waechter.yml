@@ -1,15 +1,18 @@
-# Wächter: prüft 40 Minuten nach dem geplanten Start, ob die Erfassung läuft oder gelaufen ist.
-#  - kein Lauf seit 04:00 UTC  → startet ihn selbst nach und meldet einen Fehler (GitHub schickt eine Mail)
-#  - letzter Lauf fehlgeschlagen → meldet einen Fehler (Mail)
+# Wächter: prüft nach den geplanten Startzeiten, ob die Erfassung heute wirklich gelaufen ist.
+#  - kein echter Lauf seit 04:00 UTC (nur übersprungene oder gar keine) → startet ihn selbst nach
+#    und meldet einen Fehler (GitHub schickt eine Mail)
+#  - letzter echter Lauf fehlgeschlagen → meldet einen Fehler (Mail)
 #  - Lauf aktiv oder erfolgreich → alles gut
+# Zwei Startzeiten, weil GitHub geplante Starts manchmal ganz ausfallen lässt (16.12.).
+# Zusätzlich prüft eine geplante Aufgabe in Claude unabhängig von GitHub (Mo 06:40 Wien).
 name: Wächter
 
 on:
   workflow_dispatch:
   schedule:
-    # 05:17 UTC = 06:17 Wien, an denselben Tagen wie die Erfassung
-    - cron: "17 5 16 12 *"
+    # 06:17 und 07:02 Wien (Winterzeit) an Montagen
     - cron: "17 5 * * 1"
+    - cron: "2 6 * * 1"
 
 permissions:
   actions: write
@@ -27,18 +30,24 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           seit="$(date -u +%Y-%m-%d)T04:00:00Z"
-          runs=$(gh api "repos/$REPO/actions/workflows/erfassung.yml/runs?per_page=20" \
-                 --jq "[.workflow_runs[] | select(.created_at >= \"$seit\")]")
-          anzahl=$(echo "$runs" | jq 'length')
-          if [ "$anzahl" = "0" ]; then
-            echo "::error::Die Erfassung ist heute nicht gestartet. Der Wächter startet sie jetzt nach."
+          # Neueste zuerst; „echt“ = Job „plan“ läuft oder ist gelaufen (nicht übersprungen)
+          echt=""
+          for id in $(gh api "repos/$REPO/actions/workflows/erfassung.yml/runs?per_page=30" --jq \
+              ".workflow_runs[] | select(.created_at >= \"$seit\") | .id"); do
+            status=$(gh api "repos/$REPO/actions/runs/$id" --jq '.status')
+            plan=$(gh api "repos/$REPO/actions/runs/$id/jobs?per_page=100" --jq \
+              '[.jobs[] | select(.name == "plan" and .conclusion != "skipped")] | length')
+            if [ "$status" != "completed" ] || [ "$plan" != "0" ]; then echt="$id"; break; fi
+          done
+          if [ -z "$echt" ]; then
+            echo "::error::Die Erfassung ist heute nicht gelaufen. Der Wächter startet sie jetzt nach."
             gh api -X POST "repos/$REPO/actions/workflows/erfassung.yml/dispatches" -f ref=main
             echo "## ⚠️ Erfassung war nicht gestartet – vom Wächter um $(date -u +%H:%M) UTC nachgestartet" >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
-          status=$(echo "$runs" | jq -r '.[0].status')
-          ergebnis=$(echo "$runs" | jq -r '.[0].conclusion')
-          link=$(echo "$runs" | jq -r '.[0].html_url')
+          status=$(gh api "repos/$REPO/actions/runs/$echt" --jq '.status')
+          ergebnis=$(gh api "repos/$REPO/actions/runs/$echt" --jq '.conclusion')
+          link=$(gh api "repos/$REPO/actions/runs/$echt" --jq '.html_url')
           echo "Letzter Lauf: $status / $ergebnis – $link"
           if [ "$status" = "completed" ] && [ "$ergebnis" != "success" ]; then
             echo "::error::Die Erfassung von heute ist fehlgeschlagen ($ergebnis): $link"
